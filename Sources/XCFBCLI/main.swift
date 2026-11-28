@@ -3,7 +3,7 @@ import Foundation
 import XCFBCore
 
 enum XCFBCLI {
-    static let version = "0.3.1"
+    static let version = "0.3.2"
     static let webAppleIDEnvironment = "XCFB_WEB_APPLE_ID"
     static let webPasswordEnvironment = "XCFB_WEB_PASSWORD"
     static let webTwoFactorCommandEnvironment = "XCFB_WEB_2FA_CODE_COMMAND"
@@ -540,14 +540,33 @@ enum XCFBCLI {
             throw XCFBError.invalidArgument("Invalid value for --kind: \(kindValue). Expected bug or suggestion.")
         }
         let outputDir = expandedPath(try takeOption("--output-dir", from: &arguments) ?? FileManager.default.currentDirectoryPath)
+        let outputURL = URL(fileURLWithPath: outputDir, isDirectory: true)
+        let jsonURL = outputURL.appendingPathComponent("feedback-submission.json")
+        let markdownURL = outputURL.appendingPathComponent("feedback-submission.md")
 
-        var snapshot = try takeOption("--snapshot", from: &arguments).map(expandedPath)
+        let snapshotOption = try takeOption("--snapshot", from: &arguments)
         try ensureNoArguments(arguments)
-        if let snapshotPath = snapshot {
-            snapshot = URL(fileURLWithPath: snapshotPath).standardizedFileURL.path
-            if !FileManager.default.fileExists(atPath: snapshot!) {
-                throw XCFBError.missingFile(snapshot!)
+        let snapshot: String?
+        if let snapshotOption {
+            let path = URL(fileURLWithPath: expandedPath(snapshotOption)).standardizedFileURL.path
+            var snapshotMetadata = stat()
+            guard stat(path, &snapshotMetadata) == 0 else {
+                throw XCFBError.missingFile(path)
             }
+            for destination in [jsonURL, markdownURL] {
+                var outputMetadata = stat()
+                if stat(destination.path, &outputMetadata) == 0,
+                    snapshotMetadata.st_dev == outputMetadata.st_dev,
+                    snapshotMetadata.st_ino == outputMetadata.st_ino
+                {
+                    throw XCFBError.invalidArgument(
+                        "--snapshot refers to the same file as \(destination.path). Choose a different --output-dir."
+                    )
+                }
+            }
+            snapshot = path
+        } else {
+            snapshot = nil
         }
 
         let category = FeedbackCategoryInferer().infer(title: title, description: description, bundleID: bundleID)
@@ -573,8 +592,6 @@ enum XCFBCLI {
         )
 
         try FileManager.default.createDirectory(atPath: outputDir, withIntermediateDirectories: true)
-        let jsonURL = URL(fileURLWithPath: outputDir).appendingPathComponent("feedback-submission.json")
-        let markdownURL = URL(fileURLWithPath: outputDir).appendingPathComponent("feedback-submission.md")
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
