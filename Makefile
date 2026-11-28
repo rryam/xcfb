@@ -43,8 +43,13 @@ check-package-surface:
 	@echo "Checking executable-only package surface..."
 	python3 scripts/check-package-surface.py
 
+.PHONY: check-prepare-snapshot
+check-prepare-snapshot: build-release
+	bin_dir="$$(swift build -c release --show-bin-path)" && \
+		python3 scripts/check-prepare-snapshot.py "$$bin_dir/$(BINARY_NAME)"
+
 .PHONY: check
-check: test check-package-surface check-command-docs build-release
+check: test check-package-surface check-command-docs check-prepare-snapshot
 
 .PHONY: clean
 clean:
