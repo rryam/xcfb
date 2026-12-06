@@ -1,0 +1,85 @@
+name: Release CLI
+
+on:
+  push:
+    tags:
+      - '[0-9]*.[0-9]*.[0-9]*'
+
+jobs:
+  release:
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Validate release tag
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ ! "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release tags must match x.y.z. Got: ${TAG}"
+            exit 1
+          fi
+          if ! grep -q "static let version = \"${TAG}\"" Sources/XCFBCLI/main.swift; then
+            echo "::error::Sources/XCFBCLI/main.swift does not declare version ${TAG}"
+            exit 1
+          fi
+          printf 'VERSION=%s\n' "$TAG" >> "$GITHUB_ENV"
+
+      - name: Check
+        run: make check
+
+      - name: Build universal release binary
+        run: |
+          rm -rf .build-release release
+          mkdir -p release
+          swift build -c release --arch arm64 --arch x86_64 \
+            --product xcfb --scratch-path .build-release
+          BINARY_DIRECTORY="$(swift build -c release \
+            --arch arm64 --arch x86_64 --product xcfb \
+            --scratch-path .build-release --show-bin-path)"
+          cp "${BINARY_DIRECTORY}/xcfb" "release/xcfb_${VERSION}_macOS_universal"
+          chmod +x "release/xcfb_${VERSION}_macOS_universal"
+          test "$("release/xcfb_${VERSION}_macOS_universal" --version)" = "${VERSION}"
+
+      - name: Detect signing configuration
+        id: signing
+        env:
+          APPLE_DEVELOPER_ID: ${{ secrets.APPLE_DEVELOPER_ID }}
+          APPLE_DEVELOPER_ID_CERT: ${{ secrets.APPLE_DEVELOPER_ID_CERT }}
+          APPLE_DEVELOPER_ID_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_PASSWORD }}
+        run: |
+          if [ -n "$APPLE_DEVELOPER_ID" ] \
+            && [ -n "$APPLE_DEVELOPER_ID_CERT" ] \
+            && [ -n "$APPLE_DEVELOPER_ID_PASSWORD" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Import Apple certificate
+        if: ${{ steps.signing.outputs.enabled == 'true' }}
+        uses: apple-actions/import-codesign-certs@v7
+        with:
+          p12-file-base64: ${{ secrets.APPLE_DEVELOPER_ID_CERT }}
+          p12-password: ${{ secrets.APPLE_DEVELOPER_ID_PASSWORD }}
+
+      - name: Sign release binary
+        if: ${{ steps.signing.outputs.enabled == 'true' }}
+        env:
+          APPLE_DEVELOPER_ID: ${{ secrets.APPLE_DEVELOPER_ID }}
+        run: |
+          codesign --force --sign "$APPLE_DEVELOPER_ID" --timestamp \
+            --options=runtime "release/xcfb_${VERSION}_macOS_universal"
+
+      - name: Create checksum
+        run: |
+          cd release
+          shasum -a 256 "xcfb_${VERSION}_macOS_universal" > "xcfb_${VERSION}_checksums.txt"
+          shasum -a 256 --check "xcfb_${VERSION}_checksums.txt"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "${VERSION}" release/* --generate-notes --verify-tag

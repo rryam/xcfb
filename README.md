@@ -52,7 +52,13 @@ xcfb submit --payload feedback-submission.json --select-popups
 
 ## Installation
 
-Build from source:
+With Homebrew:
+
+```sh
+brew install rudrankriyam/tap/xcfb
+```
+
+Or build from source:
 
 ```sh
 git clone https://github.com/rudrankriyam/Feedback-Assistant-CLI.git
